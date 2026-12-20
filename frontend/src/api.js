@@ -1,6 +1,8 @@
 import { mockResponse, mockUncertainResponse } from './mockData.js';
 
 const DEFAULT_ERROR_MESSAGE = 'Something went wrong. Please try again.';
+const SERVICE_UNAVAILABLE_MESSAGE =
+  'Diagnosis service is unavailable. Please try again later.';
 const NETWORK_ERROR_MESSAGE =
   "Can't reach the server. Please check your connection and try again.";
 
@@ -32,14 +34,17 @@ export async function predictDisease(file) {
   }
 
   if (!response.ok) {
-    let errorMessage = DEFAULT_ERROR_MESSAGE;
+    let errorMessage =
+      response.status === 503
+        ? SERVICE_UNAVAILABLE_MESSAGE
+        : DEFAULT_ERROR_MESSAGE;
     try {
       const data = await response.json();
       if (data?.error) {
         errorMessage = data.error;
       }
     } catch {
-      // Fall back to default error message when response body is not valid JSON
+      // Fall back to status-appropriate message when response body is not valid JSON
     }
     throw new Error(errorMessage);
   }
