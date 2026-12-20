@@ -23,6 +23,14 @@ export default function ResultCard({ result, onReset }) {
       aria-label="Leaf check result"
       className="w-full max-w-[560px] mx-auto rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 shadow-sm text-slate-800"
     >
+      {result.demo && (
+        <div
+          role="status"
+          className="mb-4 inline-flex items-center rounded-full border border-amber-300 bg-amber-100 px-3.5 py-1 text-sm sm:text-base font-semibold text-amber-950"
+        >
+          Demo result - not a real diagnosis
+        </div>
+      )}
       <header className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
         <h2 className="text-[28px] sm:text-[32px] font-bold text-slate-900 leading-tight break-words min-w-0">
           {headingText}

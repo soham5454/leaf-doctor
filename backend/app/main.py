@@ -85,6 +85,7 @@ MOCK_RESPONSE = {
         "treatment": ["Remove infected leaves", "Apply copper-based fungicide"],
         "prevention": ["Water at the base of the plant", "Rotate crops yearly"],
     },
+    "demo": True,
 }
 
 
@@ -166,12 +167,20 @@ async def predict(image: UploadFile | None = File(None)):
             detail="We could not read this image. Please try another photo.",
         )
 
-    # 5. Return mock response when USE_MOCK is "true" or GEMINI_API_KEY is missing/placeholder
-    api_key = (GEMINI_API_KEY or "").strip()
-    if str(USE_MOCK).strip().lower() == "true" or not api_key or api_key.startswith("your_"):
+    # 5. Return sample demo result only when USE_MOCK is explicitly "true"
+    if USE_MOCK == "true":
         return MOCK_RESPONSE
 
-    # 6. Send to Gemini flash vision model; fall back to mock response on error
+    # 6. Ensure GEMINI_API_KEY is configured; otherwise return 503
+    api_key = (GEMINI_API_KEY or "").strip()
+    if not api_key or api_key.startswith("your_"):
+        logger.error("Diagnosis service unavailable: GEMINI_API_KEY is not configured.")
+        raise HTTPException(
+            status_code=503,
+            detail="Diagnosis service is unavailable. Please try again later.",
+        )
+
+    # 7. Send to Gemini flash vision model; log technical errors on server only
     try:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
@@ -185,8 +194,11 @@ async def predict(image: UploadFile | None = File(None)):
             ),
         )
     except Exception:
-        logging.exception("Gemini API error during diagnosis")
-        return MOCK_RESPONSE
+        logger.exception("Gemini API error during diagnosis")
+        raise HTTPException(
+            status_code=503,
+            detail="Diagnosis service is unavailable. Please try again later.",
+        )
 
     # 7. Parse the JSON response
     try:
@@ -264,4 +276,5 @@ async def predict(image: UploadFile | None = File(None)):
             treatment=treatment,
             prevention=prevention,
         ),
+        demo=False,
     )

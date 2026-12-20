@@ -12,6 +12,7 @@ export const mockResponse = {
     treatment: ["Remove infected leaves", "Apply copper-based fungicide"],
     prevention: ["Water at the base of the plant", "Rotate crops yearly"],
   },
+  demo: true,
 };
 
 export const mockUncertainResponse = {
@@ -28,4 +29,5 @@ export const mockUncertainResponse = {
     treatment: [],
     prevention: [],
   },
+  demo: true,
 };

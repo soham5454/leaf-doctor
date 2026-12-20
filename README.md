@@ -32,7 +32,9 @@ npm run build
 ```
 
 ## Demo mode
-If `USE_MOCK=true` or no valid `GEMINI_API_KEY` is set (or if the Gemini call fails), the backend returns a sample Tomato Early Blight result so the app still works.
+The backend returns a sample Tomato Early Blight result (with `demo: true`) only when `USE_MOCK=true` is explicitly set in `backend/.env`. When `demo` is `true`, the frontend shows a "Demo result - not a real diagnosis" badge.
+
+If `USE_MOCK` is not `"true"` and `GEMINI_API_KEY` is missing or the Gemini API call fails, the backend returns HTTP `503` instead of a sample result, and the frontend displays a service-unavailable message. For frontend-only testing without running the backend, set `VITE_USE_MOCK=true` in `frontend/.env`.
 
 ## Note
 The diagnosis uses the Gemini API. Never commit `.env` or API keys.

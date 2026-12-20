@@ -24,3 +24,4 @@ class PredictResponse(BaseModel):
     status: str
     top_predictions: list[TopPrediction]
     guidance: Guidance
+    demo: bool = False
