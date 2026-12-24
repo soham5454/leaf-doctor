@@ -32,7 +32,7 @@ export default function App() {
     setStatus('idle');
   };
 
-  const handleDiagnose = async (file) => {
+  const handleDiagnose = async (file, crop = 'Other/not sure') => {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
 
@@ -44,7 +44,7 @@ export default function App() {
     setStatus('loading');
 
     try {
-      const data = await predictDisease(file);
+      const data = await predictDisease(file, crop);
       if (requestIdRef.current !== requestId) return;
       setResult(data);
       setStatus('result');

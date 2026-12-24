@@ -13,9 +13,10 @@ const NETWORK_ERROR_MESSAGE =
  * Predicts plant disease from an uploaded leaf image file.
  * Uses mock data when VITE_USE_MOCK is "true"; otherwise posts to the backend API.
  * @param {File} file
+ * @param {string} [crop='Other/not sure']
  * @returns {Promise<object>}
  */
-export async function predictDisease(file) {
+export async function predictDisease(file, crop = 'Other/not sure') {
   if (import.meta.env.VITE_USE_MOCK === 'true') {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     return import.meta.env.VITE_MOCK_STATUS === 'uncertain'
@@ -25,6 +26,7 @@ export async function predictDisease(file) {
 
   const formData = new FormData();
   formData.append('image', file);
+  formData.append('crop', crop);
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);

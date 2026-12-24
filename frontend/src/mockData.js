@@ -10,6 +10,9 @@ export const mockResponse = {
     prevention: ["Water at the base of the plant", "Rotate crops yearly"],
   },
   demo: true,
+  source: "demo",
+  guidance_available: true,
+  guidance_message: null,
 };
 
 export const mockUncertainResponse = {
@@ -24,4 +27,7 @@ export const mockUncertainResponse = {
     prevention: [],
   },
   demo: true,
+  source: "demo",
+  guidance_available: true,
+  guidance_message: null,
 };

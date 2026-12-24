@@ -1,11 +1,12 @@
 import asyncio
+from contextlib import asynccontextmanager
 import io
 import json
 import logging
 import os
 import re
 from PIL import Image
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from google import genai
@@ -20,11 +21,27 @@ from app.config import (
     MAX_UPLOAD_MB,
     USE_MOCK,
 )
+from app.local_model import (
+    LOCAL_MODEL_THRESHOLD,
+    format_class_name,
+    is_listed_crop,
+    is_model_loaded,
+    load_local_model,
+    matches_crop,
+    predict_with_local_model,
+)
 from app.schemas import Guidance, HealthResponse, PredictResponse
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Leaf Doctor API")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    load_local_model()
+    yield
+
+
+app = FastAPI(title="Leaf Doctor API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -66,6 +83,9 @@ GEMINI_INSTRUCTION = (
     "for a farmer."
 )
 
+GEMINI_TIMEOUT_SECONDS = 30
+GUIDANCE_UNAVAILABLE_MESSAGE = "Guidance is unavailable right now."
+
 MOCK_RESPONSE = {
     "disease": "Tomato_Early_blight",
     "display_name": "Tomato Early Blight",
@@ -78,20 +98,24 @@ MOCK_RESPONSE = {
         "prevention": ["Water at the base of the plant", "Rotate crops yearly"],
     },
     "demo": True,
+    "source": "demo",
+    "guidance_available": True,
+    "guidance_message": None,
 }
 
 
-GEMINI_TIMEOUT_SECONDS = 30
-
-
-def call_gemini(api_key: str, image_bytes: bytes, content_type: str):
-    client = genai.Client(
+def _create_genai_client(api_key: str) -> genai.Client:
+    return genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
             timeout=GEMINI_TIMEOUT_SECONDS * 1000,
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
+
+
+def call_gemini(api_key: str, image_bytes: bytes, content_type: str):
+    client = _create_genai_client(api_key)
     return client.models.generate_content(
         model=GEMINI_MODEL,
         contents=[
@@ -102,6 +126,31 @@ def call_gemini(api_key: str, image_bytes: bytes, content_type: str):
             response_mime_type="application/json",
         ),
     )
+
+
+def call_gemini_guidance(api_key: str, display_name: str):
+    instruction = (
+        f"You are a plant pathologist. A leaf has been diagnosed as "
+        f'"{display_name}". Provide practical guidance for a farmer. '
+        'Return only JSON in this form: {"symptoms": [...], '
+        '"treatment": [...], "prevention": [...]}. Keep each list to '
+        "2 to 3 short, simple sentences for a farmer."
+    )
+    client = _create_genai_client(api_key)
+    return client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=[instruction],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+        ),
+    )
+
+
+def _get_configured_api_key() -> str:
+    api_key = (GEMINI_API_KEY or "").strip()
+    if not api_key or api_key.startswith("your_"):
+        return ""
+    return api_key
 
 
 def parse_gemini_json(text: str) -> dict | None:
@@ -137,13 +186,68 @@ def to_string_list(val) -> list[str]:
     return []
 
 
+async def fetch_guidance_for_local_diagnosis(
+    display_name: str,
+) -> tuple[Guidance, bool, str | None]:
+    """Fetch symptoms, treatment, and prevention from Gemini; degrade gracefully."""
+    api_key = _get_configured_api_key()
+    if not api_key:
+        logger.warning(
+            "Guidance unavailable for %s: GEMINI_API_KEY is not configured.",
+            display_name,
+        )
+        return (
+            Guidance(symptoms=[], treatment=[], prevention=[]),
+            False,
+            GUIDANCE_UNAVAILABLE_MESSAGE,
+        )
+
+    try:
+        response = await asyncio.wait_for(
+            asyncio.to_thread(call_gemini_guidance, api_key, display_name),
+            timeout=GEMINI_TIMEOUT_SECONDS,
+        )
+        raw_text = response.text if response else ""
+        parsed = parse_gemini_json(raw_text)
+        if parsed is None:
+            logger.warning(
+                "Guidance unavailable for %s: could not parse Gemini JSON.",
+                display_name,
+            )
+            return (
+                Guidance(symptoms=[], treatment=[], prevention=[]),
+                False,
+                GUIDANCE_UNAVAILABLE_MESSAGE,
+            )
+
+        return (
+            Guidance(
+                symptoms=to_string_list(parsed.get("symptoms")),
+                treatment=to_string_list(parsed.get("treatment")),
+                prevention=to_string_list(parsed.get("prevention")),
+            ),
+            True,
+            None,
+        )
+    except Exception:
+        logger.exception("Failed to fetch Gemini guidance for %s", display_name)
+        return (
+            Guidance(symptoms=[], treatment=[], prevention=[]),
+            False,
+            GUIDANCE_UNAVAILABLE_MESSAGE,
+        )
+
+
 @app.get("/health", response_model=HealthResponse)
 def health():
-    return {"status": "ok", "model_loaded": False}
+    return {"status": "ok", "model_loaded": is_model_loaded()}
 
 
 @app.post("/predict", response_model=PredictResponse)
-async def predict(image: UploadFile | None = File(None)):
+async def predict(
+    image: UploadFile | None = File(None),
+    crop: str | None = Form(None),
+):
     # 1. Missing image field validation
     if image is None or not image.filename:
         raise HTTPException(
@@ -186,16 +290,52 @@ async def predict(image: UploadFile | None = File(None)):
     if USE_MOCK == "true":
         return MOCK_RESPONSE
 
-    # 6. Ensure GEMINI_API_KEY is configured; otherwise return 503
-    api_key = (GEMINI_API_KEY or "").strip()
-    if not api_key or api_key.startswith("your_"):
+    # 6. Try local MobileNetV3-Large model for listed crops
+    if is_listed_crop(crop) and is_model_loaded():
+        try:
+            top_class, top_prob = await asyncio.to_thread(
+                predict_with_local_model, image_bytes
+            )
+            logger.info(
+                "Local model prediction for crop=%s: top_class=%s prob=%.4f",
+                crop,
+                top_class,
+                top_prob,
+            )
+            if matches_crop(top_class, crop) and top_prob >= LOCAL_MODEL_THRESHOLD:
+                disease, display_name = format_class_name(top_class, crop)
+                confidence = round(top_prob * 100.0, 1)
+                guidance, guidance_available, guidance_message = (
+                    await fetch_guidance_for_local_diagnosis(display_name)
+                )
+                return PredictResponse(
+                    disease=disease,
+                    display_name=display_name,
+                    confidence=confidence,
+                    status="confident",
+                    top_predictions=[],
+                    guidance=guidance,
+                    demo=False,
+                    source="model",
+                    guidance_available=guidance_available,
+                    guidance_message=guidance_message,
+                )
+        except Exception:
+            logger.exception(
+                "Local model inference failed for crop=%s; falling back to Gemini",
+                crop,
+            )
+
+    # 7. Ensure GEMINI_API_KEY is configured; otherwise return 503
+    api_key = _get_configured_api_key()
+    if not api_key:
         logger.error("Diagnosis service unavailable: GEMINI_API_KEY is not configured.")
         raise HTTPException(
             status_code=503,
             detail="Diagnosis service is unavailable. Please try again later.",
         )
 
-    # 7. Send to Gemini flash vision model without blocking the event loop
+    # 8. Send to Gemini flash vision model without blocking the event loop
     try:
         response = await asyncio.wait_for(
             asyncio.to_thread(call_gemini, api_key, image_bytes, content_type),
@@ -224,7 +364,7 @@ async def predict(image: UploadFile | None = File(None)):
             detail="Diagnosis service is unavailable. Please try again later.",
         )
 
-    # 8. Parse the JSON response
+    # 9. Parse the JSON response
     try:
         raw_text = response.text if response else ""
     except Exception:
@@ -295,4 +435,7 @@ async def predict(image: UploadFile | None = File(None)):
             prevention=prevention,
         ),
         demo=False,
+        source="gemini",
+        guidance_available=True,
+        guidance_message=None,
     )

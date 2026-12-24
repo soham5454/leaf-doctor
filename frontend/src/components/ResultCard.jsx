@@ -97,24 +97,53 @@ export default function ResultCard({
 
   const isConfident = result.status === 'confident';
   const guidance = result.guidance ?? {};
+  const isGuidanceUnavailable = result.guidance_available === false;
+  const sourceLabel =
+    result.source === 'model'
+      ? 'Our model'
+      : result.source === 'gemini'
+        ? 'Gemini'
+        : null;
+  const sourceIcon = result.source === 'model' ? 'eco' : 'auto_awesome';
 
   return (
     <div className="flex-1 flex flex-col justify-between gap-5">
       <main className="flex-1 flex flex-col gap-4">
-        {result.demo && (
-          <div
-            role="status"
-            className="inline-flex items-center self-start gap-2 px-3.5 py-1.5 rounded-full bg-[#FEF3C7] text-[#78350F] border-2 border-[#F59E0B] text-[13px] font-bold"
-          >
-            <span
-              className="material-symbols-outlined icon-filled text-[18px]"
-              aria-hidden="true"
+        <div className="flex flex-wrap items-center gap-2">
+          {result.demo && (
+            <div
+              role="status"
+              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#FEF3C7] text-[#78350F] border-2 border-[#F59E0B] text-[13px] font-bold"
             >
-              science
-            </span>
-            <span>Demo result — not a real diagnosis</span>
-          </div>
-        )}
+              <span
+                className="material-symbols-outlined icon-filled text-[18px]"
+                aria-hidden="true"
+              >
+                science
+              </span>
+              <span>Demo result — not a real diagnosis</span>
+            </div>
+          )}
+
+          {!result.demo && sourceLabel && (
+            <div
+              role="status"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-bold ${
+                result.source === 'model'
+                  ? 'bg-lime text-on-lime'
+                  : 'bg-forest-deep text-lime border border-lime/40'
+              }`}
+            >
+              <span
+                className="material-symbols-outlined icon-filled text-[17px]"
+                aria-hidden="true"
+              >
+                {sourceIcon}
+              </span>
+              <span>Diagnosed by: {sourceLabel}</span>
+            </div>
+          )}
+        </div>
 
         {/* Primary Ivory Poster Card */}
         <section className="bg-ivory text-ink rounded-3xl p-5 shadow-poster-card flex flex-col gap-4">
@@ -163,42 +192,59 @@ export default function ResultCard({
         </section>
 
         {isConfident ? (
-          /* Colour-coded Guidance Cards (only rendered when non-empty) */
-          GUIDANCE_SECTIONS.map(
-            ({ key, title, icon, cardClass, iconWrapClass, headingClass }) => {
-              const items = guidance[key] ?? [];
-              if (items.length === 0) return null;
+          isGuidanceUnavailable ? (
+            <article
+              role="status"
+              className="bg-ivory-warm border-2 border-forest/20 text-ink rounded-3xl p-5 shadow-poster-card flex items-start gap-3"
+            >
+              <span
+                className="material-symbols-outlined icon-filled text-[24px] text-ink-warm shrink-0"
+                aria-hidden="true"
+              >
+                info
+              </span>
+              <p className="font-body text-[16px] font-medium leading-relaxed text-ink">
+                {result.guidance_message || 'Guidance is unavailable right now.'}
+              </p>
+            </article>
+          ) : (
+            /* Colour-coded Guidance Cards (only rendered when non-empty) */
+            GUIDANCE_SECTIONS.map(
+              ({ key, title, icon, cardClass, iconWrapClass, headingClass }) => {
+                const items = guidance[key] ?? [];
+                if (items.length === 0) return null;
 
-              return (
-                <article
-                  key={key}
-                  className={`${cardClass} rounded-3xl p-5 shadow-poster-card flex flex-col gap-3`}
-                >
-                  <header className="flex items-center gap-3">
-                    <div
-                      className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${iconWrapClass}`}
-                    >
-                      <span
-                        className="material-symbols-outlined icon-filled text-[22px]"
-                        aria-hidden="true"
+                return (
+                  <article
+                    key={key}
+                    className={`${cardClass} rounded-3xl p-5 shadow-poster-card flex flex-col gap-3`}
+                  >
+                    <header className="flex items-center gap-3">
+                      <div
+                        className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${iconWrapClass}`}
                       >
-                        {icon}
-                      </span>
-                    </div>
-                    <h2
-                      className={`font-display text-[22px] font-extrabold ${headingClass}`}
-                    >
-                      {title}
-                    </h2>
-                  </header>
-                  <ul className="flex flex-col gap-2 font-body text-[16px] font-medium leading-relaxed list-disc pl-6 tabular-nums">
-                    {items.map((item, index) => (
-                      <li key={`${key}-${index}`}>{item}</li>
-                    ))}
-                  </ul>
-                </article>
-              );
-            }
+                        <span
+                          className="material-symbols-outlined icon-filled text-[22px]"
+                          aria-hidden="true"
+                        >
+                          {icon}
+                        </span>
+                      </div>
+                      <h2
+                        className={`font-display text-[22px] font-extrabold ${headingClass}`}
+                      >
+                        {title}
+                      </h2>
+                    </header>
+                    <ul className="flex flex-col gap-2 font-body text-[16px] font-medium leading-relaxed list-disc pl-6 tabular-nums">
+                      {items.map((item, index) => (
+                        <li key={`${key}-${index}`}>{item}</li>
+                      ))}
+                    </ul>
+                  </article>
+                );
+              }
+            )
           )
         ) : (
           /* Expert Escalation Card */

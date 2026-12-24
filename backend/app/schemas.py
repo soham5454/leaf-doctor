@@ -25,3 +25,6 @@ class PredictResponse(BaseModel):
     top_predictions: list[TopPrediction]
     guidance: Guidance
     demo: bool = False
+    source: str = "gemini"
+    guidance_available: bool = True
+    guidance_message: str | None = None

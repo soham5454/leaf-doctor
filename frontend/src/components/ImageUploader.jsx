@@ -3,6 +3,19 @@ import { useEffect, useRef, useState } from 'react';
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png'];
 
+const CROP_OPTIONS = [
+  'Apple',
+  'Cherry',
+  'Corn',
+  'Grape',
+  'Peach',
+  'Pepper',
+  'Potato',
+  'Strawberry',
+  'Tomato',
+  'Other/not sure',
+];
+
 /**
  * Pure botanical poster illustration with zero text inside the graphic.
  */
@@ -126,6 +139,7 @@ function SunlitLeafIllustration() {
  */
 export default function ImageUploader({ onDiagnose }) {
   const [selectedFile, setSelectedFile] = useState(null);
+  const [selectedCrop, setSelectedCrop] = useState('Other/not sure');
   const [previewUrl, setPreviewUrl] = useState(null);
   const [error, setError] = useState('');
   const [isDragging, setIsDragging] = useState(false);
@@ -209,9 +223,40 @@ export default function ImageUploader({ onDiagnose }) {
 
   const handleDiagnoseClick = () => {
     if (selectedFile) {
-      onDiagnose?.(selectedFile);
+      onDiagnose?.(selectedFile, selectedCrop);
     }
   };
+
+  const cropSelector = (
+    <div className="flex flex-col gap-1.5">
+      <label
+        htmlFor="crop-selector"
+        className="text-[14px] font-bold text-ink px-1"
+      >
+        Which crop is this leaf from?
+      </label>
+      <div className="relative">
+        <select
+          id="crop-selector"
+          value={selectedCrop}
+          onChange={(e) => setSelectedCrop(e.target.value)}
+          className="w-full appearance-none rounded-2xl bg-ivory-warm border-2 border-forest/20 px-4 py-3 pr-10 text-[16px] font-bold text-ink focus:border-forest focus:outline-none focus-visible:ring-2 focus-visible:ring-lime cursor-pointer"
+        >
+          {CROP_OPTIONS.map((crop) => (
+            <option key={crop} value={crop}>
+              {crop}
+            </option>
+          ))}
+        </select>
+        <span
+          className="material-symbols-outlined pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[22px] text-forest"
+          aria-hidden="true"
+        >
+          expand_more
+        </span>
+      </div>
+    </div>
+  );
 
   return (
     <div className="flex-1 flex flex-col justify-between gap-6">
@@ -262,6 +307,8 @@ export default function ImageUploader({ onDiagnose }) {
                   safe treatment.
                 </p>
               </div>
+
+              {cropSelector}
 
               <div className="flex items-center gap-2.5 bg-ivory-warm rounded-2xl px-4 py-3">
                 <span
@@ -337,6 +384,8 @@ export default function ImageUploader({ onDiagnose }) {
                   Make sure the leaf is clear and well lit before scanning.
                 </p>
               </div>
+
+              {cropSelector}
 
               <div className="flex items-center gap-2.5 bg-ivory-warm rounded-2xl px-4 py-3 min-w-0">
                 <span
