@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import logging
@@ -19,7 +20,7 @@ from app.config import (
     MAX_UPLOAD_MB,
     USE_MOCK,
 )
-from app.schemas import Guidance, HealthResponse, PredictResponse, TopPrediction
+from app.schemas import Guidance, HealthResponse, PredictResponse
 
 logger = logging.getLogger(__name__)
 
@@ -56,30 +57,21 @@ async def generic_exception_handler(request: Request, exc: Exception):
 
 
 GEMINI_INSTRUCTION = (
-    "You are a plant pathologist. Look at this photo. Classify the leaf as "
-    "exactly one of: Tomato_Early_blight, Tomato_Late_blight, Tomato_healthy, "
-    "or unknown if it is not a tomato leaf or the photo is unclear. Return only "
-    'JSON in this form: {"label": "...", "confidence": 0-100, "symptoms": [...], '
-    '"treatment": [...], "prevention": [...]}. Keep each list to 2 to 3 short, '
-    "simple sentences for a farmer."
+    "You are a plant pathologist. Look at this photo. Identify the plant and "
+    'its disease (or "healthy" if the leaf looks healthy). If the photo is not '
+    'a plant leaf or is unclear, use "unknown" for both plant and disease. '
+    'Return only JSON in this form: {"plant": "...", "disease": "...", '
+    '"confidence": 0-100, "symptoms": [...], "treatment": [...], '
+    '"prevention": [...]}. Keep each list to 2 to 3 short, simple sentences '
+    "for a farmer."
 )
-
-TOMATO_CLASSES = [
-    "Tomato_Early_blight",
-    "Tomato_Late_blight",
-    "Tomato_healthy",
-]
 
 MOCK_RESPONSE = {
     "disease": "Tomato_Early_blight",
     "display_name": "Tomato Early Blight",
     "confidence": 87.3,
     "status": "confident",
-    "top_predictions": [
-        {"label": "Tomato Early Blight", "confidence": 87.3},
-        {"label": "Tomato Healthy", "confidence": 9.1},
-        {"label": "Tomato Late Blight", "confidence": 3.6},
-    ],
+    "top_predictions": [],
     "guidance": {
         "symptoms": ["Dark concentric rings on older leaves"],
         "treatment": ["Remove infected leaves", "Apply copper-based fungicide"],
@@ -87,6 +79,29 @@ MOCK_RESPONSE = {
     },
     "demo": True,
 }
+
+
+GEMINI_TIMEOUT_SECONDS = 30
+
+
+def call_gemini(api_key: str, image_bytes: bytes, content_type: str):
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=GEMINI_TIMEOUT_SECONDS * 1000,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
+    return client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=[
+            GEMINI_INSTRUCTION,
+            types.Part.from_bytes(data=image_bytes, mime_type=content_type),
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+        ),
+    )
 
 
 def parse_gemini_json(text: str) -> dict | None:
@@ -180,27 +195,36 @@ async def predict(image: UploadFile | None = File(None)):
             detail="Diagnosis service is unavailable. Please try again later.",
         )
 
-    # 7. Send to Gemini flash vision model; log technical errors on server only
+    # 7. Send to Gemini flash vision model without blocking the event loop
     try:
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=[
-                GEMINI_INSTRUCTION,
-                types.Part.from_bytes(data=image_bytes, mime_type=content_type),
-            ],
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-            ),
+        response = await asyncio.wait_for(
+            asyncio.to_thread(call_gemini, api_key, image_bytes, content_type),
+            timeout=GEMINI_TIMEOUT_SECONDS,
         )
-    except Exception:
+    except (TimeoutError, asyncio.TimeoutError):
+        logger.error(
+            "Gemini API call timed out after %s seconds", GEMINI_TIMEOUT_SECONDS
+        )
+        raise HTTPException(
+            status_code=504,
+            detail="The diagnosis request took too long. Please try again.",
+        )
+    except Exception as exc:
+        if getattr(exc, "code", None) == 504 or "DEADLINE_EXCEEDED" in str(exc):
+            logger.error(
+                "Gemini API call timed out (504 DEADLINE_EXCEEDED): %s", exc
+            )
+            raise HTTPException(
+                status_code=504,
+                detail="The diagnosis request took too long. Please try again.",
+            )
         logger.exception("Gemini API error during diagnosis")
         raise HTTPException(
             status_code=503,
             detail="Diagnosis service is unavailable. Please try again later.",
         )
 
-    # 7. Parse the JSON response
+    # 8. Parse the JSON response
     try:
         raw_text = response.text if response else ""
     except Exception:
@@ -215,19 +239,33 @@ async def predict(image: UploadFile | None = File(None)):
         treatment = []
         prevention = []
     else:
-        raw_label = str(parsed.get("label", "unknown")).strip()
-        matched = None
-        for c in TOMATO_CLASSES:
-            if raw_label.lower().replace(" ", "_") == c.lower():
-                matched = c
-                break
+        plant = str(parsed.get("plant") or "").strip()
+        disease_raw = str(parsed.get("disease") or "").strip()
+        plant_known = bool(plant) and plant.lower() != "unknown"
+        disease_known = bool(disease_raw) and disease_raw.lower() != "unknown"
+        disease_label = (
+            "Healthy" if disease_raw.lower() == "healthy" else disease_raw
+        )
 
-        if matched:
-            disease = matched
-            display_name = disease.replace("_", " ")
+        if plant_known and disease_known:
+            if re.match(rf"^{re.escape(plant)}\b", disease_raw, re.IGNORECASE):
+                display_name = disease_label
+            else:
+                display_name = f"{plant} - {disease_label}"
+            disease = re.sub(r"\s+", "_", display_name.replace(" - ", "_")).strip("_")
+            is_unknown = False
+        elif plant_known:
+            disease = "unknown"
+            display_name = f"{plant} - Unknown"
+            is_unknown = True
+        elif disease_known:
+            disease = re.sub(r"\s+", "_", disease_label).strip("_")
+            display_name = disease_label
+            is_unknown = True
         else:
             disease = "unknown"
             display_name = "Unknown"
+            is_unknown = True
 
         try:
             confidence = round(float(parsed.get("confidence", 0.0)), 1)
@@ -236,7 +274,7 @@ async def predict(image: UploadFile | None = File(None)):
         confidence = max(0.0, min(100.0, confidence))
 
         threshold = float(os.getenv("CONFIDENCE_THRESHOLD", CONFIDENCE_THRESHOLD))
-        if disease == "unknown" or confidence < threshold:
+        if is_unknown or confidence < threshold:
             status = "uncertain"
         else:
             status = "confident"
@@ -245,32 +283,12 @@ async def predict(image: UploadFile | None = File(None)):
         treatment = to_string_list(parsed.get("treatment"))
         prevention = to_string_list(parsed.get("prevention"))
 
-    # 8. Build top_predictions
-    remaining_conf = round(max(0.0, 100.0 - confidence) / 2.0, 1)
-    if disease in TOMATO_CLASSES:
-        other_classes = [c.replace("_", " ") for c in TOMATO_CLASSES if c != disease]
-        top_preds = [
-            TopPrediction(label=display_name, confidence=confidence),
-            TopPrediction(label=other_classes[0], confidence=remaining_conf),
-            TopPrediction(label=other_classes[1], confidence=remaining_conf),
-        ]
-    else:
-        top_preds = [
-            TopPrediction(label=display_name, confidence=confidence),
-            TopPrediction(
-                label=TOMATO_CLASSES[0].replace("_", " "), confidence=remaining_conf
-            ),
-            TopPrediction(
-                label=TOMATO_CLASSES[1].replace("_", " "), confidence=remaining_conf
-            ),
-        ]
-
     return PredictResponse(
         disease=disease,
         display_name=display_name,
         confidence=confidence,
         status=status,
-        top_predictions=top_preds,
+        top_predictions=[],
         guidance=Guidance(
             symptoms=symptoms,
             treatment=treatment,

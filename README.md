@@ -1,6 +1,6 @@
 # Leaf Doctor
 
-Leaf Doctor helps farmers check tomato leaves for disease. Upload a leaf photo and get the likely disease, a confidence score, and treatment and prevention steps. If the app is not sure, it advises consulting an expert.
+Leaf Doctor helps farmers check plant leaves for disease. Upload a leaf photo to identify the plant and likely disease (or healthy state), with a confidence score and treatment and prevention steps. If the app is not sure, it advises consulting an expert.
 
 ## Structure
 - `backend/`: FastAPI server with `POST /predict` and `GET /health`

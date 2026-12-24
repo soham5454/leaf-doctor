@@ -1,8 +1,11 @@
 import { mockResponse, mockUncertainResponse } from './mockData.js';
 
+const REQUEST_TIMEOUT_MS = 35_000; // Slightly above backend's 30s Gemini timeout
 const DEFAULT_ERROR_MESSAGE = 'Something went wrong. Please try again.';
 const SERVICE_UNAVAILABLE_MESSAGE =
   'Diagnosis service is unavailable. Please try again later.';
+const TIMEOUT_ERROR_MESSAGE =
+  'The request took too long and timed out. Please try again.';
 const NETWORK_ERROR_MESSAGE =
   "Can't reach the server. Please check your connection and try again.";
 
@@ -23,21 +26,32 @@ export async function predictDisease(file) {
   const formData = new FormData();
   formData.append('image', file);
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
   let response;
   try {
     response = await fetch(`${import.meta.env.VITE_API_URL}/predict`, {
       method: 'POST',
       body: formData,
+      signal: controller.signal,
     });
-  } catch {
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw new Error(TIMEOUT_ERROR_MESSAGE);
+    }
     throw new Error(NETWORK_ERROR_MESSAGE);
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   if (!response.ok) {
-    let errorMessage =
-      response.status === 503
-        ? SERVICE_UNAVAILABLE_MESSAGE
-        : DEFAULT_ERROR_MESSAGE;
+    let errorMessage = DEFAULT_ERROR_MESSAGE;
+    if (response.status === 503) {
+      errorMessage = SERVICE_UNAVAILABLE_MESSAGE;
+    } else if (response.status === 504) {
+      errorMessage = TIMEOUT_ERROR_MESSAGE;
+    }
     try {
       const data = await response.json();
       if (data?.error) {

@@ -3,10 +3,7 @@ export const mockResponse = {
   display_name: "Tomato Early Blight",
   confidence: 87.3,
   status: "confident",
-  top_predictions: [
-    { label: "Tomato Early Blight", confidence: 87.3 },
-    { label: "Tomato Healthy", confidence: 9.1 },
-  ],
+  top_predictions: [],
   guidance: {
     symptoms: ["Dark concentric rings on older leaves"],
     treatment: ["Remove infected leaves", "Apply copper-based fungicide"],
@@ -20,10 +17,7 @@ export const mockUncertainResponse = {
   display_name: "Tomato Early Blight",
   confidence: 41.2,
   status: "uncertain",
-  top_predictions: [
-    { label: "Tomato Early Blight", confidence: 41.2 },
-    { label: "Tomato Late Blight", confidence: 34.8 },
-  ],
+  top_predictions: [],
   guidance: {
     symptoms: [],
     treatment: [],

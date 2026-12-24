@@ -57,7 +57,7 @@ export default function App() {
             Leaf Doctor
           </h1>
           <p className="text-[18px] sm:text-xl text-slate-700 leading-relaxed">
-            Take a photo of a tomato leaf to check its health.
+            Take a photo of a plant leaf to check its health.
           </p>
         </header>
 
