@@ -4,10 +4,9 @@ import logging
 import re
 from pathlib import Path
 
+import numpy as np
+import onnxruntime as ort
 from PIL import Image, ImageOps
-import torch
-import torch.nn as nn
-from torchvision import models, transforms
 
 from app.config import BASE_DIR, LABELS_PATH, MODEL_PATH
 
@@ -39,18 +38,11 @@ CROP_LABELS = {
     "tomato": "Tomato",
 }
 
-PREPROCESS = transforms.Compose(
-    [
-        transforms.Resize((224, 224)),
-        transforms.ToTensor(),
-        transforms.Normalize(
-            mean=[0.485, 0.456, 0.406],
-            std=[0.229, 0.224, 0.225],
-        ),
-    ]
-)
+_IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(3, 1, 1)
+_IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(3, 1, 1)
 
-_model: nn.Module | None = None
+_session: ort.InferenceSession | None = None
+_input_name: str = "input"
 _classes: list[str] = []
 
 
@@ -60,8 +52,8 @@ def _resolve_path(raw_path: str) -> Path:
 
 
 def load_local_model() -> bool:
-    """Load the MobileNetV3-Large state_dict and class labels once at startup."""
-    global _model, _classes
+    """Load the ONNX MobileNetV3-Large model and class labels once at startup."""
+    global _session, _input_name, _classes
     model_path = _resolve_path(MODEL_PATH)
     labels_path = _resolve_path(LABELS_PATH)
 
@@ -71,31 +63,37 @@ def load_local_model() -> bool:
         if not isinstance(classes, list) or not classes:
             raise ValueError("classes.json must be a non-empty list of class names.")
 
-        model = models.mobilenet_v3_large(weights=None)
-        in_features = model.classifier[3].in_features
-        model.classifier[3] = nn.Linear(in_features, len(classes))
+        sess_options = ort.SessionOptions()
+        sess_options.intra_op_num_threads = 1
+        sess_options.inter_op_num_threads = 1
+        sess_options.graph_optimization_level = (
+            ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        )
 
-        state_dict = torch.load(model_path, map_location="cpu", weights_only=True)
-        model.load_state_dict(state_dict)
-        model.eval()
+        session = ort.InferenceSession(
+            str(model_path),
+            sess_options=sess_options,
+            providers=["CPUExecutionProvider"],
+        )
 
-        _model = model
+        _session = session
+        _input_name = session.get_inputs()[0].name
         _classes = [str(c) for c in classes]
         logger.info(
-            "Loaded local MobileNetV3-Large model (%d classes) from %s",
+            "Loaded local ONNX model (%d classes) from %s",
             len(_classes),
             model_path,
         )
         return True
     except Exception:
-        logger.exception("Failed to load local model from %s", model_path)
-        _model = None
+        logger.exception("Failed to load local ONNX model from %s", model_path)
+        _session = None
         _classes = []
         return False
 
 
 def is_model_loaded() -> bool:
-    return _model is not None and len(_classes) > 0
+    return _session is not None and len(_classes) > 0
 
 
 def is_listed_crop(crop: str | None) -> bool:
@@ -107,21 +105,34 @@ def matches_crop(class_name: str, crop: str | None) -> bool:
     return bool(prefix) and class_name.startswith(prefix)
 
 
+def _preprocess(img: Image.Image) -> np.ndarray:
+    """RGB, fix EXIF rotation, resize to 224x224, ImageNet normalisation."""
+    rgb = ImageOps.exif_transpose(img).convert("RGB")
+    resized = rgb.resize((224, 224), Image.Resampling.BILINEAR)
+    arr = np.asarray(resized, dtype=np.float32) / 255.0
+    arr = np.transpose(arr, (2, 0, 1))
+    arr = (arr - _IMAGENET_MEAN) / _IMAGENET_STD
+    return arr[np.newaxis, ...]
+
+
+def _softmax(logits: np.ndarray) -> np.ndarray:
+    shifted = logits - np.max(logits)
+    exp = np.exp(shifted)
+    return exp / np.sum(exp)
+
+
 def predict_with_local_model(image_bytes: bytes) -> tuple[str, float]:
-    """Run RGB + EXIF transpose + 224x224 + ImageNet-normalised inference."""
-    if not is_model_loaded() or _model is None:
+    """Run ONNX Runtime CPU inference and return (top_class, top_prob)."""
+    if not is_model_loaded() or _session is None:
         raise RuntimeError("Local model is not loaded.")
 
     with Image.open(io.BytesIO(image_bytes)) as raw_img:
-        img = ImageOps.exif_transpose(raw_img).convert("RGB")
-        tensor = PREPROCESS(img).unsqueeze(0)
+        batch = _preprocess(raw_img)
 
-    with torch.inference_mode():
-        logits = _model(tensor)
-        probs = torch.softmax(logits, dim=1)[0]
-        top_prob, top_idx = torch.max(probs, dim=0)
-
-    return _classes[int(top_idx.item())], float(top_prob.item())
+    logits = _session.run(None, {_input_name: batch})[0][0]
+    probs = _softmax(logits)
+    top_idx = int(np.argmax(probs))
+    return _classes[top_idx], float(probs[top_idx])
 
 
 def format_class_name(class_name: str, crop: str | None = None) -> tuple[str, str]:

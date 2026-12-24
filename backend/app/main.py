@@ -1,10 +1,12 @@
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
 import io
 import json
 import logging
 import os
 import re
+import time
 from PIL import Image
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,6 +21,8 @@ from app.config import (
     GEMINI_API_KEY,
     GEMINI_MODEL,
     MAX_UPLOAD_MB,
+    RATE_LIMIT_REQUESTS,
+    RATE_LIMIT_WINDOW_SECONDS,
     USE_MOCK,
 )
 from app.local_model import (
@@ -61,6 +65,7 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
     return JSONResponse(
         status_code=exc.status_code,
         content={"error": error_message},
+        headers=exc.headers,
     )
 
 
@@ -238,6 +243,52 @@ async def fetch_guidance_for_local_diagnosis(
         )
 
 
+_rate_limit_hits: dict[str, deque[float]] = {}
+
+
+def _get_client_ip(request: Request) -> str:
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    if forwarded_for:
+        first_ip = forwarded_for.split(",")[0].strip()
+        if first_ip:
+            return first_ip
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(request: Request) -> None:
+    if RATE_LIMIT_REQUESTS <= 0 or RATE_LIMIT_WINDOW_SECONDS <= 0:
+        return
+    now = time.monotonic()
+    cutoff = now - RATE_LIMIT_WINDOW_SECONDS
+    client_ip = _get_client_ip(request)
+
+    bucket = _rate_limit_hits.get(client_ip)
+    if bucket is None:
+        bucket = deque()
+        _rate_limit_hits[client_ip] = bucket
+
+    while bucket and bucket[0] <= cutoff:
+        bucket.popleft()
+
+    if len(bucket) >= RATE_LIMIT_REQUESTS:
+        retry_after = max(1, int(bucket[0] + RATE_LIMIT_WINDOW_SECONDS - now) + 1)
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests. Please wait a minute and try again.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    bucket.append(now)
+
+    # Opportunistically prune empty buckets to keep memory bounded
+    if len(_rate_limit_hits) > 1000:
+        stale_ips = [
+            ip for ip, hits in _rate_limit_hits.items() if not hits or hits[-1] <= cutoff
+        ]
+        for ip in stale_ips:
+            _rate_limit_hits.pop(ip, None)
+
+
 @app.get("/health", response_model=HealthResponse)
 def health():
     return {"status": "ok", "model_loaded": is_model_loaded()}
@@ -245,9 +296,12 @@ def health():
 
 @app.post("/predict", response_model=PredictResponse)
 async def predict(
+    request: Request,
     image: UploadFile | None = File(None),
     crop: str | None = Form(None),
 ):
+    _check_rate_limit(request)
+
     # 1. Missing image field validation
     if image is None or not image.filename:
         raise HTTPException(

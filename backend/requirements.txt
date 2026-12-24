@@ -5,5 +5,5 @@ pillow
 pydantic
 google-genai
 python-dotenv
-torch
-torchvision
+onnxruntime
+numpy
